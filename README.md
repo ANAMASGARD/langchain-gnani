@@ -1,3 +1,5 @@
+![Gnani AI and LangChain](https://raw.githubusercontent.com/ANAMASGARD/langchain-gnani/main/assets/gnani-langchain-banner.png)
+
 # langchain-gnani
 
 Build Hindi, English, and multilingual voice agents with Gnani Prisma speech recognition, a LangChain chat model, and Gnani Timbre speech synthesis. The Python package is community-maintained and MIT-licensed.
