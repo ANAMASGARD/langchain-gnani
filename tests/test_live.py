@@ -75,6 +75,7 @@ def voice(request):
 
 def assert_speech(data):
     assert len(data) > 1600 and len(set(data)) > 8
+    assert not (data.startswith(b"RIFF") and data[8:12] == b"WAVE")
 
 
 def test_rest_roundtrip(voice):

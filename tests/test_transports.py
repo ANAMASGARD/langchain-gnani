@@ -204,3 +204,35 @@ async def test_timbre_premature_close_and_consumer_cancellation():
             with pytest.raises(GnaniStreamError, match="before its complete"):
                 await anext(chunks)
         await asyncio.wait_for(closed.wait(), 2)
+
+
+@pytest.mark.asyncio
+async def test_composed_tts_speaks_phrases_before_upstream_finishes():
+    from langchain_core.runnables import RunnableGenerator
+
+    heard = asyncio.Event()
+    requests = []
+
+    def handle(r):
+        body = json.loads(r.payload)
+        requests.append((body["text"], body["audio_config"]["container"]))
+        r.send_response(200)
+        r.end_headers()
+        r.wfile.write(
+            b'event: chunk\ndata: {"audio":"YQ=="}\n\nevent: complete\ndata: {"is_final":true}\n\n'
+        )
+
+    async def words(inputs):
+        async for _ in inputs:
+            yield "First "
+            yield "phrase."
+            await heard.wait()
+            yield "Last phrase"
+
+    with endpoint(handle) as url:
+        chain = RunnableGenerator(words) | GnaniTTS(api_key="unit", base_url=url)
+        async with aclosing(chain.astream("question")) as chunks:
+            assert await asyncio.wait_for(anext(chunks), 2) == b"a"
+            heard.set()
+            assert [part async for part in chunks] == [b"a"]
+    assert requests == [("First phrase.", "raw"), ("Last phrase", "raw")]

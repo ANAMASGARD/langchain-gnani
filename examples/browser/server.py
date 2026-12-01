@@ -66,14 +66,12 @@ async def voice(websocket: WebSocket):
 
             async def recognize():
                 async for event in microphone:
-                    if event.type == "speech_start":
-                        await conversation.interrupt()
-                    elif event.type == "transcript":
-                        await conversation.transcript(event.text)
-                    elif event.type == "error":
+                    if event.type == "error":
                         await websocket.send_json(
                             {"type": "error", "text": "Prisma interrupted recognition."}
                         )
+                    else:
+                        await conversation.recognize(event)
 
             connection_tasks = [
                 asyncio.create_task(capture()),

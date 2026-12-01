@@ -77,3 +77,54 @@ async def test_unfinished_prisma_utterance_is_an_error():
         stt = GnaniSTT(api_key="unit", base_url=url)
         with pytest.raises(GnaniStreamError, match="before"):
             _ = [e async for e in stt.as_streaming_runnable().atransform(frames())]
+
+
+@pytest.mark.asyncio
+async def test_late_first_event_and_aliases_drain_after_commit():
+    async def provider(ws):
+        await ws.send('{"type":"connected"}')
+        await ws.recv()
+        await ws.recv()
+        await asyncio.sleep(2.1)
+        await ws.send('{"type":"speech_start","utterance_id":0}')
+        await ws.send('{"type":"processing","segment_id":"a"}')
+        await ws.send(
+            '{"type":"transcript","segment_id":"a","utterance_id":0,"text":"late"}'
+        )
+
+    async def frames():
+        yield b"ab" * 512
+
+    async with serve(provider, "127.0.0.1", 0) as server:
+        url = "http://127.0.0.1:" + str(server.sockets[0].getsockname()[1])
+        stt = GnaniSTT(api_key="unit", base_url=url, timeout=5)
+        assert [
+            e.text
+            async for e in stt.as_streaming_runnable().atransform(frames())
+            if e.type == "transcript"
+        ] == ["late"]
+
+
+@pytest.mark.asyncio
+async def test_stream_close_finishes_upstream_frames():
+    closed = asyncio.Event()
+
+    async def provider(ws):
+        await ws.send('{"type":"connected"}')
+        await ws.recv()
+        await ws.send('{"type":"speech_start"}')
+        await ws.wait_closed()
+
+    async def frames():
+        try:
+            yield bytes(1024)
+            await asyncio.Event().wait()
+        finally:
+            closed.set()
+
+    async with serve(provider, "127.0.0.1", 0) as server:
+        url = "http://127.0.0.1:" + str(server.sockets[0].getsockname()[1])
+        stt = GnaniSTT(api_key="unit", base_url=url)
+        async with aclosing(stt.as_streaming_runnable().atransform(frames())) as events:
+            assert (await anext(events)).type == "speech_start"
+        assert closed.is_set()

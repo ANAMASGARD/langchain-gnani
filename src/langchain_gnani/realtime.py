@@ -33,6 +33,35 @@ class TranscriptEvent(BaseModel):
     detected_language_code: str | None = None
     audio_duration_ms: float | None = None
 
+    @property
+    def identifiers(self) -> dict[str, str]:
+        return {
+            key: str(value)
+            for key, value in (
+                ("utterance", self.utterance_id),
+                ("segment", self.segment_id),
+            )
+            if value is not None
+        }
+
+
+def _track_utterance(
+    pending: list[set[tuple[str, str]]], event: TranscriptEvent
+) -> None:
+    if event.type not in {"speech_start", "processing", "transcript"}:
+        return
+    ids = set(event.identifiers.items())
+    matching = [group for group in pending if group & ids]
+    if not matching and event.type != "speech_start" and pending:
+        # Prisma v2.5 can omit IDs on start/processing. Match the oldest
+        # unlabelled utterance, or the oldest outstanding one for an unlabelled final.
+        matching = [group for group in pending if not group][:1] if ids else pending[:1]
+    for group in matching:
+        pending.remove(group)
+        ids.update(group)
+    if event.type != "transcript":
+        pending.append(ids)
+
 
 class STTSession:
     def __init__(
@@ -102,19 +131,22 @@ async def connect_stt(
 
 async def transform_audio(
     session: STTSession, frames: AsyncIterator[bytes]
-) -> AsyncIterator[TranscriptEvent]:
+) -> AsyncGenerator[TranscriptEvent, None]:
     """Read events concurrently, commit at EOF and drain pending recognition."""
 
-    async def send() -> None:
+    async def send() -> bool:
+        has_frames = False
         async for frame in frames:
             await session.send_audio(frame)
+            has_frames = True
         await session.commit()
+        return has_frames
 
     source = asyncio.create_task(send())
     events = session.__aiter__()
     reading = asyncio.ensure_future(anext(events))
     finished_input = False
-    pending: set[str] = set()
+    pending: list[set[tuple[str, str]]] = []
     loop = asyncio.get_running_loop()
     deadline = 0.0
     try:
@@ -131,9 +163,10 @@ async def transform_audio(
                     )
                 return
             if not finished_input and source in done:
-                source.result()
+                if not source.result():
+                    return
                 finished_input = True
-                deadline = loop.time() + (session.timeout if pending else 2)
+                deadline = loop.time() + session.timeout
             if reading in done:
                 try:
                     event = reading.result()
@@ -147,15 +180,10 @@ async def transform_audio(
                     raise GnaniStreamError(
                         str(getattr(event, "message", "Prisma stream failed"))
                     )
-                utterance = str(event.utterance_id or event.segment_id or "current")
-                if event.type in {"speech_start", "processing"}:
-                    pending.add(utterance)
-                elif event.type == "transcript":
-                    pending.discard(utterance)
-                    pending.discard("current")
-                if finished_input:
-                    deadline = loop.time() + (session.timeout if pending else 2)
+                _track_utterance(pending, event)
                 yield event
+                if finished_input and event.type == "transcript" and not pending:
+                    return
                 reading = asyncio.ensure_future(anext(events))
     finally:
         source.cancel()

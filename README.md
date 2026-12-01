@@ -49,6 +49,8 @@ Open [the local voice demo](http://127.0.0.1:8000), start the microphone, and as
 
 The package defaults to Prisma v2.5 with `en-IN` and Timbre v2.5 with Pranav. Timbre v3.0 defaults to Shivani. Both speech families cover nine Indian languages and English. Voice catalogs are model-specific. Timbre accepts `auto`, regional language codes and `hi-en`. Its output options include WAV, raw PCM, MP3, Ogg Opus and G.711. For streaming WAV, chunks contain PCM samples suitable for playback. Use `invoke` for a complete WAV header. Ogg may arrive as a single chunk. [Prisma models](https://docs.gnani.ai/api/STT/models/overview) · [Timbre voices](https://docs.gnani.ai/api/TTS/available-voices) · [Audio output formats](https://docs.gnani.ai/api/TTS/tts-sse)
 
+When composed with an upstream text Runnable, Timbre starts speaking on completed phrases, even while the chat model is still producing tokens. For example, `chat_model | StrOutputParser() | tts` supports sync and async audio streaming. Calling `tts.stream(text)` directly sends the entire supplied text in one synthesis request.
+
 ### Realtime recognition and synthesis
 
 ```python

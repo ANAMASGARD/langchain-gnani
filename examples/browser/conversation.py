@@ -1,21 +1,11 @@
 """Turn ownership and cancellation for a single browser conversation."""
 
 import asyncio
-import re
 from contextlib import aclosing, suppress
 
 from langchain_core.messages import AIMessageChunk, HumanMessage
 
-
-def take_phrase(buffer):
-    boundary = re.search(r"[.!?।](?:\s+|$)", buffer)
-    if boundary:
-        return buffer[: boundary.end()].strip(), buffer[boundary.end() :]
-    if len(buffer) > 180:
-        cut = buffer.rfind(" ", 0, 180)
-        if cut > 0:
-            return buffer[:cut], buffer[cut + 1 :]
-    return "", buffer
+from langchain_gnani.streaming import PhraseBuffer
 
 
 class Conversation:
@@ -27,6 +17,26 @@ class Conversation:
         self.history = []
         self.turn = 0
         self.reply = None
+        self.recognition_ids = None
+        self.delivered = False
+
+    async def recognize(self, event):
+        if event.type == "speech_start":
+            self.recognition_ids = event.identifiers
+            self.delivered = False
+            await self.interrupt()
+        elif event.type in {"processing", "transcript"}:
+            ids = event.identifiers
+            if self.recognition_ids is not None:
+                if any(
+                    self.recognition_ids[k] != ids[k]
+                    for k in self.recognition_ids.keys() & ids.keys()
+                ):
+                    return
+                self.recognition_ids.update(ids)
+            if event.type == "transcript" and not (self.delivered and ids):
+                self.delivered = self.recognition_ids is not None and bool(ids)
+                await self.transcript(event.text)
 
     async def close(self):
         if self.reply is not None:
@@ -61,7 +71,7 @@ class Conversation:
                 await self.send_audio(turn, chunk)
 
     async def _answer(self, turn):
-        buffer = ""
+        buffer = PhraseBuffer()
         history = None
         try:
             updates = self.agent.astream(
@@ -78,14 +88,10 @@ class Conversation:
                             or meta.get("langgraph_node") != "model"
                         ):
                             continue
-                        buffer += msg.text
-                        while True:
-                            phrase, buffer = take_phrase(buffer)
-                            if not phrase:
-                                break
+                        for phrase in buffer.feed(msg.text):
                             await self._speak(turn, phrase)
-            if buffer.strip():
-                await self._speak(turn, buffer.strip())
+            if last := buffer.finish():
+                await self._speak(turn, last)
             if history is not None and turn == self.turn:
                 self.history = list(history)
             await self.send_event({"type": "done", "turn": turn})

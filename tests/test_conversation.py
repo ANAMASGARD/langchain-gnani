@@ -45,3 +45,18 @@ async def test_new_speech_cancels_queued_audio():
     assert sent[-1] == {"type": "interrupt", "turn": talk.turn}
     assert (talk.turn - 1, b"first") in sent
     await talk.close()
+
+
+@pytest.mark.asyncio
+async def test_slow_previous_transcript_cannot_trigger_a_reply():
+    from unittest.mock import AsyncMock
+
+    from langchain_gnani import TranscriptEvent
+
+    talk = Conversation(None, None, AsyncMock(), None)
+    talk.transcript = AsyncMock()
+    await talk.recognize(TranscriptEvent(type="speech_start", utterance_id=0))
+    await talk.recognize(TranscriptEvent(type="speech_start", utterance_id=1))
+    await talk.recognize(TranscriptEvent(type="transcript", utterance_id=0, text="old"))
+    await talk.recognize(TranscriptEvent(type="transcript", utterance_id=1, text="new"))
+    talk.transcript.assert_awaited_once_with("new")

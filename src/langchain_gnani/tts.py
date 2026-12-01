@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import io
 import json
-import wave
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from contextlib import aclosing
 from typing import Any, Literal, Self, cast
@@ -19,24 +17,17 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
 from ._common import GnaniStreamError, SpeechRunnable
+from .streaming import PhraseBuffer
 
 
-def _unframe(data: bytes, wav: bool) -> bytes:
-    if wav and data.startswith(b"RIFF") and data[8:12] == b"WAVE":
-        with wave.open(io.BytesIO(data), "rb") as clip:
-            return clip.readframes(clip.getnframes())
-    return data
-
-
-def _audio(payload: dict[str, Any], wav: bool) -> bytes:
-    return _unframe(base64.b64decode(payload.get("audio", ""), validate=True), wav)
+def _audio(payload: dict[str, Any]) -> bytes:
+    return base64.b64decode(payload.get("audio", ""), validate=True)
 
 
 class _SSE:
     """Assemble SSE records before interpreting event names and their JSON bodies."""
 
-    def __init__(self, wav: bool):
-        self.wav = wav
+    def __init__(self) -> None:
         self.event = ""
         self.data: list[str] = []
         self.complete = False
@@ -59,7 +50,7 @@ class _SSE:
                 str(body.get("message") or body.get("error") or "Timbre stream error")
             )
         self.complete = event == "complete" or body.get("is_final") is True
-        return _audio(body, self.wav)
+        return _audio(body)
 
 
 class GnaniTTS(SpeechRunnable[str, bytes]):
@@ -84,15 +75,20 @@ class GnaniTTS(SpeechRunnable[str, bytes]):
                 raise ValueError("Timbre v3.0 supports speeds 0.8, 1.0 and 1.2")
         return self
 
-    def _body(self, text: str) -> dict[str, Any]:
+    def _body(self, text: str, *, streaming: bool = False) -> dict[str, Any]:
         if not text.strip():
             raise ValueError("Provide nonempty text for Timbre")
+        audio_config = self.audio_config.to_dict()
+        if streaming and audio_config["container"] == "wav":
+            # The streaming contract returns samples. Request them directly so
+            # fragmented or per-chunk WAV headers never reach the audio device.
+            audio_config["container"] = "raw"
         body: dict[str, Any] = {
             "text": text,
             "model": self.model,
             "voice": self.voice,
             "language": self.language,
-            "audio_config": self.audio_config.to_dict(),
+            "audio_config": audio_config,
         }
         if self.speed is not None:
             body["speed"] = self.speed
@@ -128,12 +124,12 @@ class GnaniTTS(SpeechRunnable[str, bytes]):
 
     def _chunks(self, inputs: Iterator[str]) -> Iterator[bytes]:
         for text in inputs:
-            parser = _SSE(self.audio_config.container == "wav")
+            parser = _SSE()
             with httpx.stream(
                 "POST",
                 self._url("/api/v1/tts/sse"),
                 headers=self._headers(),
-                json=self._body(text),
+                json=self._body(text, streaming=True),
                 timeout=self.timeout,
             ) as response:
                 response.raise_for_status()
@@ -149,12 +145,12 @@ class GnaniTTS(SpeechRunnable[str, bytes]):
     async def _achunks(self, inputs: AsyncIterator[str]) -> AsyncIterator[bytes]:
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             async for text in inputs:
-                parser = _SSE(self.audio_config.container == "wav")
+                parser = _SSE()
                 async with client.stream(
                     "POST",
                     self._url("/api/v1/tts/sse"),
                     headers=self._headers(),
-                    json=self._body(text),
+                    json=self._body(text, streaming=True),
                 ) as response:
                     response.raise_for_status()
                     async for line in response.aiter_lines():
@@ -175,9 +171,40 @@ class GnaniTTS(SpeechRunnable[str, bytes]):
             iter([input]), self._chunks, config
         )
 
+    def transform(
+        self, input: Iterator[str], config: RunnableConfig | None = None, **kwargs: Any
+    ) -> Iterator[bytes]:
+        def phrases() -> Iterator[str]:
+            buffer = PhraseBuffer()
+            for fragment in input:
+                yield from buffer.feed(fragment)
+            if last := buffer.finish():
+                yield last
+
+        yield from self._transform_stream_with_config(phrases(), self._chunks, config)
+
+    async def atransform(
+        self,
+        input: AsyncIterator[str],
+        config: RunnableConfig | None = None,
+        **kwargs: Any,
+    ) -> AsyncGenerator[bytes, None]:
+        async def phrases() -> AsyncIterator[str]:
+            buffer = PhraseBuffer()
+            async for fragment in input:
+                for phrase in buffer.feed(fragment):
+                    yield phrase
+            if last := buffer.finish():
+                yield last
+
+        traced = self._atransform_stream_with_config(phrases(), self._achunks, config)
+        async with aclosing(cast(AsyncGenerator[bytes, None], traced)) as stream:
+            async for chunk in stream:
+                yield chunk
+
     async def astream(
         self, input: str, config: RunnableConfig | None = None, **kwargs: Any
-    ) -> AsyncIterator[bytes]:
+    ) -> AsyncGenerator[bytes, None]:
         async def once() -> AsyncIterator[str]:
             yield input
 
@@ -188,7 +215,7 @@ class GnaniTTS(SpeechRunnable[str, bytes]):
 
     async def realtime(self, text: str) -> AsyncGenerator[bytes, None]:
         """Stream one phrase on its own socket. Closing the iterator interrupts synthesis."""
-        body = self._body(text)
+        body = self._body(text, streaming=True)
         headers = self._headers()
         body["request_id"] = headers["X-API-Request-ID"]
         try:
@@ -202,7 +229,7 @@ class GnaniTTS(SpeechRunnable[str, bytes]):
                     async with asyncio.timeout(self.timeout):
                         message = await socket.recv()
                     if isinstance(message, bytes):
-                        yield _unframe(message, self.audio_config.container == "wav")
+                        yield message
                         continue
                     event = json.loads(message)
                     if event.get("type") == "error":
@@ -210,10 +237,7 @@ class GnaniTTS(SpeechRunnable[str, bytes]):
                             event.get("message", "Timbre WebSocket error")
                         )
                     if event.get("type") in {"audio", "complete"}:
-                        data = _audio(
-                            event.get("data") or {},
-                            self.audio_config.container == "wav",
-                        )
+                        data = _audio(event.get("data") or {})
                         if data:
                             yield data
                         if event["type"] == "complete":

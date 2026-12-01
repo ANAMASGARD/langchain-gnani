@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal, Self
 
@@ -203,8 +203,11 @@ class GnaniSTT(SpeechRunnable[AudioInput, str]):
         async def recognize(
             frames: AsyncIterator[bytes],
         ) -> AsyncIterator[TranscriptEvent]:
-            async with self.realtime(sample_rate=sample_rate, **vad) as session:
-                async for event in transform_audio(session, frames):
+            async with (
+                self.realtime(sample_rate=sample_rate, **vad) as session,
+                aclosing(transform_audio(session, frames)) as events,
+            ):
+                async for event in events:
                     yield event
 
         return RunnableGenerator(recognize, name="GnaniRealtimeSTT")
