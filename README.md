@@ -1,4 +1,4 @@
-![Gnani AI and LangChain](https://raw.githubusercontent.com/ANAMASGARD/langchain-gnani/main/assets/gnani-langchain-banner.png)
+![Gnani AI and LangChain](https://raw.githubusercontent.com/ANAMASGARD/langchain-gnani/v0.1.1/assets/gnani-langchain-banner.png)
 
 # langchain-gnani
 
