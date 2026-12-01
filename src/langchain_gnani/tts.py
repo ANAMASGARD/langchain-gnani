@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import struct
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from contextlib import aclosing
 from typing import Any, Literal, Self, cast
@@ -22,6 +23,27 @@ from .streaming import PhraseBuffer
 
 def _audio(payload: dict[str, Any]) -> bytes:
     return base64.b64decode(payload.get("audio", ""), validate=True)
+
+
+def _finish_wav(audio: bytes) -> bytes:
+    """Fill the streaming size markers Timbre can leave on a completed RIFF/WAVE."""
+    if audio[:4] != b"RIFF" or audio[8:12] != b"WAVE":
+        return audio
+    offset = 12
+    while offset + 8 <= len(audio):
+        size = struct.unpack_from("<I", audio, offset + 4)[0]
+        if audio[offset : offset + 4] == b"data":
+            unknown_riff = audio[4:8] == b"\xff" * 4
+            if not unknown_riff and size != 0xFFFFFFFF:
+                return audio
+            fixed = bytearray(audio)
+            if unknown_riff:
+                struct.pack_into("<I", fixed, 4, len(audio) - 8)
+            if size == 0xFFFFFFFF:
+                struct.pack_into("<I", fixed, offset + 4, len(audio) - offset - 8)
+            return bytes(fixed)
+        offset += 8 + size + size % 2
+    return audio
 
 
 class _SSE:
@@ -104,18 +126,20 @@ class GnaniTTS(SpeechRunnable[str, bytes]):
                 timeout=self.timeout,
             )
             response.raise_for_status()
-            return response.content
-        client = GnaniTTSClient(
-            self._key(), base_url=self.base_url, timeout=self.timeout
-        )
-        return client.synthesize(
-            text,
-            voice=self.voice,
-            model=self.model,
-            language=self.language,
-            speed=self.speed,
-            audio_config=self.audio_config,
-        )
+            audio = response.content
+        else:
+            client = GnaniTTSClient(
+                self._key(), base_url=self.base_url, timeout=self.timeout
+            )
+            audio = client.synthesize(
+                text,
+                voice=self.voice,
+                model=self.model,
+                language=self.language,
+                speed=self.speed,
+                audio_config=self.audio_config,
+            )
+        return _finish_wav(audio)
 
     def invoke(
         self, input: str, config: RunnableConfig | None = None, **kwargs: Any

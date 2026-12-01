@@ -64,6 +64,7 @@ def voice(request):
             2,
         )
         pcm = clip.readframes(clip.getnframes())
+        assert clip.getnframes() * clip.getsampwidth() * clip.getnchannels() == len(pcm)
     if directory := os.getenv("GNANI_TEST_OUTPUT"):
         Path(directory).mkdir(parents=True, exist_ok=True)
         (Path(directory) / (version + ".wav")).write_bytes(data)
