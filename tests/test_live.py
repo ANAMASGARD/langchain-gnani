@@ -20,7 +20,11 @@ pytestmark = [
         os.getenv("GNANI_RUN_LIVE") != "1", reason="explicit live opt-in required"
     ),
 ]
-PUBLIC_CLIP = "https://raw.githubusercontent.com/Uberi/speech_recognition/master/tests/english.wav"
+LARGE_BATCH_URL = (
+    "https://raw.githubusercontent.com/Azure-Samples/cognitive-services-speech-sdk/"
+    "528cbfad1c14d5a546e5e9bc5a34e6a84478db7e/scenarios/call-center/sampledata/"
+    "Call1_separated_16k_health_insurance.wav"
+)
 
 
 def refused(exc):
@@ -148,49 +152,75 @@ def test_batch_upload_and_resume(voice):
     assert len(files) == 1 and files[0].ok and files[0].text.strip()
 
 
-def test_batch_public_url():
+@pytest.fixture(scope="module")
+def large_batch_wav(tmp_path_factory):
+    path = tmp_path_factory.mktemp("batch") / LARGE_BATCH_URL.rsplit("/", 1)[1]
+    with httpx.stream("GET", LARGE_BATCH_URL, timeout=60) as response:
+        response.raise_for_status()
+        with path.open("wb") as audio:
+            for chunk in response.iter_bytes():
+                audio.write(chunk)
+    assert path.stat().st_size > 10 * 1024**2
+    return path
+
+
+def assert_large_batch_transcript(files, path):
+    assert len(files) == 1
+    recording = files[0]
+    assert recording.ok and recording.name == path.name
+    assert "insurance" in recording.text.casefold()
+    with wave.open(str(path), "rb") as audio:
+        duration = audio.getnframes() / audio.getframerate()
+    assert max(segment.end for segment in recording.segments) > 0.9 * duration
+
+
+def test_large_batch_public_url(large_batch_wav):
     result = GnaniBatchSTT().transcribe(
-        [PUBLIC_CLIP],
+        [LARGE_BATCH_URL],
         language_code="en-IN",
         model="prisma-v2.5",
-        timeout=450,
+        timeout=600,
         progress=False,
     )
-    assert result[0].ok and result[0].text.strip()
+    assert result.job.status == "COMPLETED"
+    assert_large_batch_transcript(result.files, large_batch_wav)
 
 
-def test_presigned_upload(voice):
-    version, lang, _, _, stt, wav, _ = voice
-    if version != "v3.0":
-        pytest.skip("one independent presigned upload probe")
-    base = "https://api.vachana.ai/stt/v3/batch"
+def test_large_batch_presigned_upload(large_batch_wav):
+    client = GnaniBatchSTT()
     headers = {"X-API-Key-ID": os.environ["GNANI_API_KEY"]}
 
     def create():
         response = httpx.post(
-            base + "/v2/jobs",
+            client.base_url + "/stt/v3/batch/v2/jobs",
             headers=headers,
             timeout=30,
             json={
-                "config": {"model": stt.model, "language_code": lang},
+                "config": {"model": "prisma-v3.0", "language_code": "en-IN"},
                 "source": {
                     "type": "direct_upload_url",
-                    "files": [{"filename": "short.wav"}],
+                    "files": [{"filename": large_batch_wav.name}],
                 },
             },
         )
-        if response.status_code == 404:
-            pytest.xfail(
-                "Gnani returned 404 on the documented presigned creation route"
-            )
+        if (
+            response.status_code == 404
+            and response.headers.get("content-type", "").startswith("application/json")
+            and response.json() == {"detail": "Not Found"}
+        ):
+            pytest.xfail("Presigned job creation returned 404 (gnani-vachana#8)")
         response.raise_for_status()
+        assert response.status_code == 201
         return response.json()
 
     job = admitted(create)
-    httpx.put(job["uploads"][0]["url"], content=wav, timeout=60).raise_for_status()
-    resumed = GnaniBatchSTT().get_job(job["job_id"])
-    resumed.start().wait(timeout=450)
-    assert resumed.files()[0].text.strip()
+    with large_batch_wav.open("rb") as audio:
+        upload = httpx.put(job["uploads"][0]["url"], content=audio, timeout=120)
+    assert upload.is_success, f"Storage PUT returned HTTP {upload.status_code}"
+    resumed = client.get_job(job["job_id"])
+    resumed.start().wait(timeout=600)
+    assert resumed.status == "COMPLETED"
+    assert_large_batch_transcript(resumed.files(), large_batch_wav)
 
 
 def test_advanced_recognition(voice):

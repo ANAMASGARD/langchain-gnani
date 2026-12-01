@@ -85,7 +85,14 @@ for recording in job.files():
 
 Use `list_jobs`, `job.cancel()`, or the async `acreate_job`, `aget_job`, `alist_jobs` and `atranscribe` methods. Job handles expose speaker segments, file errors and results even when only some files succeed. Batch accepts `keywords` as the SDK spelling of keyterms. It supports `topic`, `topic` with keywords, or speaker names separately. Previous-text hints and transliterated output are available on REST and realtime.
 
-Direct file uploads and public HTTPS audio URLs passed live tests. The documented large-file presigned creation route returned HTTP 404 on December 1, 2026. For larger files, provide an accessible HTTPS audio URL subject to Gnani's batch limits. [Batch inputs and limits](https://docs.gnani.ai/api/STTBatch/Introduction)
+For recordings above the Python SDK's 10 MiB direct-upload limit, pass an HTTPS **download URL**. Gnani can fetch a public audio file or a time-limited GET URL from your object store. Allow enough time for the job to start and the download to finish. Gnani documents a four-hour recording limit and a 30-minute download limit. [Batch inputs and limits](https://docs.gnani.ai/api/STTBatch/Introduction#limits)
+
+```python
+result = batch.transcribe([download_url], language_code="en-IN", model="prisma-v3.0")
+print(result[0].text)
+```
+
+On December 1, 2026, Prisma v2.5 and v3.0 each completed an 11.30 MiB WAV using this method. Gnani also documents a separate route for obtaining an **upload URL**, `POST /stt/v3/batch/v2/jobs`. The production API returned HTTP 404 at job creation, before issuing any storage URL. [Presigned upload instructions](https://docs.gnani.ai/api/STTBatch/Create_Job#presigned-upload-large-files) · [Upstream issue #8](https://github.com/Gnani-AI-Mintlify/gnani-vachana/issues/8)
 
 ### LangChain tools and tracing
 
@@ -126,6 +133,6 @@ uv build --no-sources
 uv run python scripts/check_distributions.py
 ```
 
-For short billable provider tests, set `GNANI_RUN_LIVE=1` and run `uv run --env-file .env pytest tests/test_live.py`. Set `GNANI_TEST_OUTPUT` to a private temporary directory to retain two synthetic recordings. For the browser end-to-end check, start the local demo, install the `browser-test` group and Chromium, set `GNANI_BROWSER_URL` and reuse that recordings directory. Then run `uv run --no-sync pytest tests/test_browser_live.py`. Set `GNANI_CHROME` to use an existing Chrome executable.
+For billable provider tests, set `GNANI_RUN_LIVE=1` and run `uv run --env-file .env pytest tests/test_live.py`. Use `-k large_batch` to exercise the presigned upload and HTTPS download paths with a three-minute recording, or `-k "not large_batch"` to run just the short fixtures. Set `GNANI_TEST_OUTPUT` to a private temporary directory to retain two synthetic recordings. For the browser end-to-end check, start the local demo, install the `browser-test` group and Chromium, set `GNANI_BROWSER_URL` and reuse that recordings directory. Then run `uv run --no-sync pytest tests/test_browser_live.py`. Set `GNANI_CHROME` to use an existing Chrome executable.
 
 This standalone integration is licensed under MIT. Voice cloning and Evon chat models are planned follow-ons. [License](LICENSE)
