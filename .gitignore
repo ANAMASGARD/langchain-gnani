@@ -1,5 +1,10 @@
 .venv/
 .env
+.env.*
+!.env.example
+build/
+*.egg-info/
+.coverage
 dist/
 __pycache__/
 .pytest_cache/

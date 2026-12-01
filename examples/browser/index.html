@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gnani voice agent</title>
+<style>
+:root{color-scheme:light;font:16px/1.55 Inter,system-ui,sans-serif;color:#192d29;background:#f4f6f1}
+main{max-width:42rem;margin:8vh auto;padding:2rem}h1{font-size:clamp(2.1rem,6vw,3.4rem);line-height:1.1;margin:0}
+p{max-width:38rem}button{font:inherit;border:1px solid #245d4f;background:#205545;color:white;border-radius:.45rem;padding:.6rem 1rem;margin-right:.5rem;cursor:pointer}button:disabled{opacity:.45;cursor:default}
+#status{font-weight:600}#messages{padding:0;list-style:none}li{background:white;border-left:3px solid #6d9786;margin:1rem 0;padding:.7rem 1rem}li strong{display:block;font-size:.83rem}
+</style></head><body><main><h1>Gnani voice agent</h1>
+<p>Speak in Hindi or English. Ask about order 42, then interrupt the answer by speaking again.</p>
+<button id="start">Start conversation</button><button id="stop" disabled>End conversation</button>
+<p id="status" role="status">Microphone off</p><ol id="messages" aria-live="polite"></ol>
+</main><script type="module" src="/app.js"></script></body></html>
